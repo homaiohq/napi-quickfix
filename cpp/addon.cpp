@@ -26,6 +26,8 @@ namespace napi_quickfix {
 
 // Defined in session_static.cpp.
 void RegisterSessionStatic(Napi::Env env, Napi::Object exports);
+// SPIKE: defined in spike_store_testcase.cpp.
+void RegisterSpikeStoreTestCase(Napi::Env env, Napi::Object exports);
 
 namespace {
 
@@ -72,6 +74,7 @@ Napi::Object Init(Napi::Env env, Napi::Object exports) {
   AcceptorWrap::Init(env, exports);
 
   RegisterSessionStatic(env, exports);
+  RegisterSpikeStoreTestCase(env, exports);
 
   return exports;
 }

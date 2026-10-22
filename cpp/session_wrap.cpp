@@ -89,6 +89,14 @@ Napi::Object SessionWrap::Init(Napi::Env env, Napi::Object exports) {
           InstanceMethod("logon", &SessionWrap::Logon),
           InstanceMethod("logout", &SessionWrap::Logout),
           InstanceMethod("refresh", &SessionWrap::Refresh),
+
+          InstanceMethod("logonAsync", &SessionWrap::LogonAsync),
+          InstanceMethod("logoutAsync", &SessionWrap::LogoutAsync),
+          InstanceMethod("refreshAsync", &SessionWrap::RefreshAsync),
+          InstanceMethod("setNextSenderMsgSeqNumAsync",
+                         &SessionWrap::SetNextSenderMsgSeqNumAsync),
+          InstanceMethod("setNextTargetMsgSeqNumAsync",
+                         &SessionWrap::SetNextTargetMsgSeqNumAsync),
       });
 
   constructor_ = Napi::Persistent(func);
@@ -433,6 +441,114 @@ Napi::Value SessionWrap::Refresh(const Napi::CallbackInfo& info) {
     Resolve().refresh();
     return env.Undefined();
   } NQ_CATCH(env)
+}
+
+// --- SPIKE: async variants (design A) ------------------------------------------
+
+namespace {
+
+class SessionOpWorker : public Napi::AsyncWorker {
+ public:
+  SessionOpWorker(Napi::Env env, FIX::SessionID id,
+                  std::shared_ptr<SessionOpGate> gate,
+                  std::function<void(FIX::Session&)> op)
+      : Napi::AsyncWorker(env),
+        deferred_(Napi::Promise::Deferred::New(env)),
+        id_(std::move(id)),
+        gate_(std::move(gate)),
+        op_(std::move(op)) {}
+
+  Napi::Promise Promise() { return deferred_.Promise(); }
+
+  void Execute() override {
+    try {
+      std::unique_ptr<SessionOpGate::OpScope> inflight;
+      if (gate_) inflight = SessionOpGate::Acquire(gate_, id_);
+      if (!inflight) throw FIX::SessionNotFound(id_.toString());
+      FIX::Session* session = FIX::Session::lookupSession(id_);
+      if (session == nullptr) throw FIX::SessionNotFound(id_.toString());
+      op_(*session);
+    } catch (const std::exception& e) {
+      err_.Capture(e);
+    } catch (...) {
+      err_.has = true;
+      err_.message = "unknown native error";
+      err_.fixErrorName = "Error";
+    }
+  }
+
+  void OnOK() override {
+    Napi::Env env = Env();
+    Napi::HandleScope scope(env);
+    if (err_.has) {
+      deferred_.Reject(err_.ToError(env).Value());
+    } else {
+      deferred_.Resolve(env.Undefined());
+    }
+  }
+
+  void OnError(const Napi::Error& e) override {
+    Napi::HandleScope scope(Env());
+    deferred_.Reject(e.Value());
+  }
+
+ private:
+  Napi::Promise::Deferred deferred_;
+  FIX::SessionID id_;
+  std::shared_ptr<SessionOpGate> gate_;
+  std::function<void(FIX::Session&)> op_;
+  CapturedError err_;
+};
+
+}  // namespace
+
+Napi::Value SessionWrap::RunAsync(const Napi::CallbackInfo& info,
+                                  std::function<void(FIX::Session&)> op) {
+  Napi::Env env = info.Env();
+  auto* worker = new SessionOpWorker(env, id_, gate_, std::move(op));
+  Napi::Promise promise = worker->Promise();
+  worker->Queue();
+  return promise;
+}
+
+Napi::Value SessionWrap::LogonAsync(const Napi::CallbackInfo& info) {
+  return RunAsync(info, [](FIX::Session& s) { s.logon(); });
+}
+
+Napi::Value SessionWrap::LogoutAsync(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  std::string reason;
+  if (info.Length() >= 1 && !info[0].IsUndefined()) {
+    if (!info[0].IsString()) {
+      throw Napi::TypeError::New(env, "logoutAsync(reason?: string)");
+    }
+    reason = info[0].As<Napi::String>().Utf8Value();
+  }
+  return RunAsync(info, [reason](FIX::Session& s) { s.logout(reason); });
+}
+
+Napi::Value SessionWrap::RefreshAsync(const Napi::CallbackInfo& info) {
+  return RunAsync(info, [](FIX::Session& s) { s.refresh(); });
+}
+
+Napi::Value SessionWrap::SetNextSenderMsgSeqNumAsync(
+    const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 1 || !info[0].IsNumber()) {
+    throw Napi::TypeError::New(env, "setNextSenderMsgSeqNumAsync(seqNum: number)");
+  }
+  const auto num = static_cast<FIX::SEQNUM>(info[0].As<Napi::Number>().DoubleValue());
+  return RunAsync(info, [num](FIX::Session& s) { s.setNextSenderMsgSeqNum(num); });
+}
+
+Napi::Value SessionWrap::SetNextTargetMsgSeqNumAsync(
+    const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  if (info.Length() < 1 || !info[0].IsNumber()) {
+    throw Napi::TypeError::New(env, "setNextTargetMsgSeqNumAsync(seqNum: number)");
+  }
+  const auto num = static_cast<FIX::SEQNUM>(info[0].As<Napi::Number>().DoubleValue());
+  return RunAsync(info, [num](FIX::Session& s) { s.setNextTargetMsgSeqNum(num); });
 }
 
 }  // namespace napi_quickfix

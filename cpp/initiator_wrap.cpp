@@ -77,7 +77,12 @@ InitiatorWrap::InitiatorWrap(const Napi::CallbackInfo& info)
   bridge_ = std::make_unique<ApplicationBridge>(env, handlers);
 
   NQ_TRY(env) {
-    if (store == "memory") {
+    if (opts.Has("store") && opts.Get("store").IsObject()) {
+      auto js = std::make_unique<JsMessageStoreFactory>(
+          env, opts.Get("store").As<Napi::Object>());
+      jsStore_ = js.get();
+      storeFactory_ = std::move(js);
+    } else if (store == "memory") {
       storeFactory_ = std::make_unique<FIX::MemoryStoreFactory>();
     } else {
       storeFactory_ = std::make_unique<FIX::FileStoreFactory>(settings);
@@ -168,6 +173,9 @@ void InitiatorWrap::Teardown(bool force) {
   if (bridge_) {
     bridge_->Deactivate();
   }
+  if (jsStore_) {
+    jsStore_->Deactivate();
+  }
   if (stopSync_) {
     stopSync_->Wait();
     stopSync_.reset();
@@ -180,6 +188,9 @@ void InitiatorWrap::Teardown(bool force) {
   }
   if (bridge_) {
     bridge_->Abort();
+  }
+  if (jsStore_) {
+    jsStore_->Abort();
   }
 }
 
@@ -205,8 +216,12 @@ void InitiatorWrap::DestroyEngine() {
 // the freeze. JS thread only.
 void InitiatorWrap::DestroyStoppedEngine() {
   SessionOpGate::Unregister(sessionIDs_, gate_.get());
-  initiator_.reset();
+  initiator_.reset();  // ~Session -> factory.destroy(store) -> adapter.close?()
   gate_->Unfreeze();
+  if (jsStore_) {
+    jsStore_->Release();
+    jsStore_->DropAdapter();
+  }
   // The engine is gone, so nothing will call the handlers again: drop the
   // bridge's reference to them. It is what kept this wrap reachable from the
   // user's Engine object (the handlers close over it) and so made the wrap
@@ -292,6 +307,14 @@ Napi::Value InitiatorWrap::Stop(const Napi::CallbackInfo& info) {
   }
   busy_ = true;
   stopped_ = true;
+  // SPIKE: a forced stop must not wait on a store promise that may never
+  // settle. FIX::Initiator::stop() takes SessionState::m_mutex (logout()) on
+  // the worker thread, and the network thread may hold it inside a store
+  // call; failing every pending/future store call with IOException first
+  // lets the network thread out of the store so stop() can proceed.
+  if (force && jsStore_) {
+    jsStore_->Deactivate();
+  }
   // Lets Teardown() wait for the worker's operation instead of destroying the
   // engine under it; cleared in onSettled once the operation has returned.
   auto stopDone = std::make_shared<StopCompletion>();

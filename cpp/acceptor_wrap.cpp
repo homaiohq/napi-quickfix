@@ -76,7 +76,12 @@ AcceptorWrap::AcceptorWrap(const Napi::CallbackInfo& info)
   bridge_ = std::make_unique<ApplicationBridge>(env, handlers);
 
   NQ_TRY(env) {
-    if (store == "memory") {
+    if (opts.Has("store") && opts.Get("store").IsObject()) {
+      auto js = std::make_unique<JsMessageStoreFactory>(
+          env, opts.Get("store").As<Napi::Object>());
+      jsStore_ = js.get();
+      storeFactory_ = std::move(js);
+    } else if (store == "memory") {
       storeFactory_ = std::make_unique<FIX::MemoryStoreFactory>();
     } else {
       storeFactory_ = std::make_unique<FIX::FileStoreFactory>(settings);
@@ -146,6 +151,9 @@ void AcceptorWrap::Teardown(bool force) {
   if (bridge_) {
     bridge_->Deactivate();
   }
+  if (jsStore_) {
+    jsStore_->Deactivate();
+  }
   if (stopSync_) {
     stopSync_->Wait();
     stopSync_.reset();
@@ -158,6 +166,9 @@ void AcceptorWrap::Teardown(bool force) {
   }
   if (bridge_) {
     bridge_->Abort();
+  }
+  if (jsStore_) {
+    jsStore_->Abort();
   }
 }
 
@@ -183,8 +194,12 @@ void AcceptorWrap::DestroyEngine() {
 // the freeze. JS thread only.
 void AcceptorWrap::DestroyStoppedEngine() {
   SessionOpGate::Unregister(sessionIDs_, gate_.get());
-  acceptor_.reset();
+  acceptor_.reset();  // ~Session -> factory.destroy(store) -> adapter.close?()
   gate_->Unfreeze();
+  if (jsStore_) {
+    jsStore_->Release();
+    jsStore_->DropAdapter();
+  }
   // The engine is gone, so nothing will call the handlers again: drop the
   // bridge's reference to them. It is what kept this wrap reachable from the
   // user's Engine object (the handlers close over it) and so made the wrap
@@ -270,6 +285,9 @@ Napi::Value AcceptorWrap::Stop(const Napi::CallbackInfo& info) {
   stopped_ = true;
   // Lets Teardown() wait for the worker's operation instead of destroying the
   // engine under it; cleared in onSettled once the operation has returned.
+  if (force && jsStore_) {
+    jsStore_->Deactivate();  // SPIKE: see InitiatorWrap::Stop
+  }
   auto stopDone = std::make_shared<StopCompletion>();
   stopSync_ = stopDone;
 

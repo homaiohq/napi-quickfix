@@ -216,7 +216,8 @@ export interface NativeApplicationHandlers {
 export interface NativeEngineOptions {
   settings: NativeSessionSettings;
   handlers?: NativeApplicationHandlers;
-  store?: 'file' | 'memory';
+  /** SPIKE: a JS MessageStoreAdapter object is accepted too. */
+  store?: 'file' | 'memory' | object;
   log?: 'screen' | 'file' | 'none';
 }
 
@@ -290,6 +291,12 @@ export interface NativeSession {
   logout(reason?: string): void;
   /** May throw a `QuickFixError` (`IOException`) from the message store. */
   refresh(): void;
+  /** SPIKE (design A): worker-thread variants returning Promises. */
+  logonAsync(): Promise<void>;
+  logoutAsync(reason?: string): Promise<void>;
+  refreshAsync(): Promise<void>;
+  setNextSenderMsgSeqNumAsync(seqNum: number): Promise<void>;
+  setNextTargetMsgSeqNumAsync(seqNum: number): Promise<void>;
 }
 
 /**

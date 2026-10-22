@@ -338,6 +338,28 @@ export class Session {
   refresh(): void {
     this.#native.refresh();
   }
+
+  // --- SPIKE (design A): off-thread variants ------------------------------------
+  // Each runs FIX::Session's member on a libuv worker under the engine's
+  // SessionOpGate and returns a Promise. Not serialised per session here (the
+  // spike measures the raw behaviour); the plan/issue call for a per-session
+  // chain keyed by sessionID.toString().
+
+  logonAsync(): Promise<void> {
+    return this.#native.logonAsync();
+  }
+  logoutAsync(reason?: string): Promise<void> {
+    return this.#native.logoutAsync(reason);
+  }
+  refreshAsync(): Promise<void> {
+    return this.#native.refreshAsync();
+  }
+  setNextSenderMsgSeqNumAsync(seqNum: number): Promise<void> {
+    return this.#native.setNextSenderMsgSeqNumAsync(seqNum);
+  }
+  setNextTargetMsgSeqNumAsync(seqNum: number): Promise<void> {
+    return this.#native.setNextTargetMsgSeqNumAsync(seqNum);
+  }
 }
 
 /**

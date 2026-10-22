@@ -14,6 +14,7 @@
 #include "application_bridge.h"
 #include "engine_common.h"
 #include "engine_workers.h"
+#include "js_message_store.h"
 #include "session_op_gate.h"
 
 namespace napi_quickfix {
@@ -54,6 +55,9 @@ class InitiatorWrap : public Napi::ObjectWrap<InitiatorWrap> {
   // bridge it references.
   std::unique_ptr<ApplicationBridge> bridge_;
   std::unique_ptr<FIX::MessageStoreFactory> storeFactory_;
+  // SPIKE: non-null when `store` is a JS adapter object (then storeFactory_
+  // owns it). Deactivated/aborted alongside the bridge.
+  JsMessageStoreFactory* jsStore_ = nullptr;
   // Wraps the real factory so a failed engine constructor can reclaim the
   // engine-level Log QuickFIX would otherwise leak (see engine_common.h).
   std::unique_ptr<TrackingLogFactory> logFactory_;

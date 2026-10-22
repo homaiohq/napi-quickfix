@@ -3,6 +3,7 @@
 
 #include <napi.h>
 
+#include <functional>
 #include <memory>
 
 #include "quickfix/Session.h"
@@ -118,6 +119,18 @@ class SessionWrap : public Napi::ObjectWrap<SessionWrap> {
   Napi::Value Logon(const Napi::CallbackInfo& info);
   Napi::Value Logout(const Napi::CallbackInfo& info);
   Napi::Value Refresh(const Napi::CallbackInfo& info);
+
+  // SPIKE (design A): the same five members on a libuv worker under the
+  // SessionOpGate, returning a Promise. They take SessionState::m_mutex off
+  // the JS thread, so a network thread parked in a JS store call cannot
+  // deadlock them.
+  Napi::Value LogonAsync(const Napi::CallbackInfo& info);
+  Napi::Value LogoutAsync(const Napi::CallbackInfo& info);
+  Napi::Value RefreshAsync(const Napi::CallbackInfo& info);
+  Napi::Value SetNextSenderMsgSeqNumAsync(const Napi::CallbackInfo& info);
+  Napi::Value SetNextTargetMsgSeqNumAsync(const Napi::CallbackInfo& info);
+  Napi::Value RunAsync(const Napi::CallbackInfo& info,
+                       std::function<void(FIX::Session&)> op);
 
   // Shared helpers for the one-liner getters/setters above.
   template <typename Fn>

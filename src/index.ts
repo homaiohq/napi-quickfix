@@ -21,6 +21,7 @@ export { Initiator } from './initiator.js';
 export { Acceptor } from './acceptor.js';
 export { Engine } from './engine.js';
 export type { EngineOptions, EngineEvents } from './engine.js';
+export type { MessageStoreAdapter, MessageStoreState, Awaitable } from './store.js';
 export { Session, lookupSession, doesSessionExist, getSessions, numSessions } from './session.js';
 export { FixReject, fixReject } from './application.js';
 export type { ApplicationHandlers, FixRejectKind } from './application.js';

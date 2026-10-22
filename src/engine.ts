@@ -17,6 +17,7 @@ import { SessionID, toNativeSessionID } from './session-id.js';
 import { Session } from './session.js';
 import type { ApplicationHandlers } from './application.js';
 import type { SessionSettings } from './session-settings.js';
+import type { MessageStoreAdapter } from './store.js';
 
 /** Options for constructing an {@link Initiator} or {@link Acceptor}. */
 export interface EngineOptions {
@@ -27,8 +28,12 @@ export interface EngineOptions {
    * throw to reject inbound ones (see {@link ApplicationHandlers}).
    */
   handlers?: ApplicationHandlers;
-  /** Message-store factory. Defaults to the engine's default (`'file'`). */
-  store?: 'file' | 'memory';
+  /**
+   * Message-store factory. Defaults to the engine's default (`'file'`).
+   * SPIKE: a {@link MessageStoreAdapter} object makes the engine persist
+   * through JS (write-through, promise-aware).
+   */
+  store?: 'file' | 'memory' | MessageStoreAdapter;
   /** Log factory. Defaults to the engine's default. */
   log?: 'screen' | 'file' | 'none';
 }
