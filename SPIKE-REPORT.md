@@ -107,9 +107,9 @@ pool. Not demonstrated; structurally present (§4).
    JS numbers; `RELOAD`/`REFRESH` used 2^53−2 and 2^53−1 instead of `uint64` max).
 6. Never-settling store promise + `stop(true)`: returns (because the spike deactivates the store bridge **before**
    launching the stop worker), and the parked send settles.
-7. Never-settling store promise + graceful `stop()`: **stalls** (4 s race) until the environment cleanup hook
-   deactivates the bridge. `FIX::Initiator::stop()` calls `pSession->logout()` (Initiator.cpp:262) → `logoutReason`
-   → `SessionState::m_mutex`, held by the parked store call. A later `stop(true)` returns the same promise.
+7. Never-settling store promise + graceful `stop()`: **stalls** (4 s race). `FIX::Initiator::stop()` calls
+   `pSession->logout()` (Initiator.cpp:262) → `logoutReason` → `SessionState::m_mutex`, held by the parked store
+   call. A later `stop(true)` returns the same promise, and the process cannot exit by draining its loop (§6, §9).
 
 ### 2.4 Rejected `reset()` escapes QuickFIX (derived, then **observed**: the process aborts)
 
@@ -129,8 +129,15 @@ Path: `nextLogout` → `disconnect()` → `m_state.reset()` throws → caught by
 (the logged line) → `disconnect()` **again** → `m_state.reset()` throws **inside the catch handler** → escapes →
 `std::terminate`. In this run the second throw was the spike's own `stop(true)` deactivating the store bridge
 (`aborted`), which shows the hole is reachable without any adapter failure: **force-stop + `ResetOnDisconnect=Y`
-is enough**. The variant with a 1.5 s pause before `stop(true)` (adapter rejection only) is in
-`reset-reject.txt`.
+is enough**. The variant with a 1.5 s pause before `stop(true)` (adapter rejection only, `reset-reject.txt`)
+aborts the same way, exit code 134:
+
+```
+  (Disconnecting)
+  (IO Error: message store: reset rejected)
+terminate called after throwing an instance of 'FIX::IOException'
+  what():  IO Error: message store: reset rejected
+```
 
 Derivation:
 
@@ -317,11 +324,16 @@ so TSan cannot see the `shared_ptr` edge that should order them. The spike's sto
 Worth a separate look; not a blocker for the A/B decision.
 
 **Spike (`spike/js-store-hang`, 17 test files incl. `spike-store.test.ts`): 132/133 pass; the one failure is
-`spike-store.test.ts`, whose process deadlocked under TSan timing (JS main thread blocked on a futex, all
-libuv workers in futex wait) and had to be killed after 8 minutes.** Without TSan the same file passes in ~25 s.
-The suspected cause is P1: the spike's tests call the sync `getExpectedSenderNum()`/`getExpectedTargetNum()` on
-the JS thread while the sleeping adapter is in use, which is exactly the `LOOP → SS → LOOP` cycle; TSan's slowdown
-widens the window. Confirmation with a thread dump: see the addendum (§9).
+`spike-store.test.ts`, whose process never exited under TSan (JS main thread idle in `uv_run`, every libuv
+worker in a futex wait) and had to be killed after 8 minutes.** Re-run alone under gdb + TSan: all 7 tests pass,
+then the process does not exit; the thread dump (§9) shows it is the aftermath of test 7 (graceful `stop()` with a
+never-settling store promise), not a new deadlock: the stop worker is blocked in `Initiator::stop → logout()` on
+`SessionState::m_mutex`, held by a `sendToTarget` worker parked in `set`, and the initiator's network thread is
+blocked on the same mutex in `getCreationTime`. Those AsyncWorkers and the TSFNs keep the event loop alive, so
+the environment cleanup hook (`Teardown → Deactivate`) that would release them **never runs**: the process can
+only end through `process.exit()` (which is what `node --test`'s child does after reporting, which is why the
+same file "passed" without TSan). Correction to §2.3 #7: a parked store call + graceful `stop()` is a process
+that cannot exit on its own, not one that recovers at exit.
 
 Reports: 29 in 15 processes. 17 in V8/node frames (noise as in the baseline), 5 `~condition_variable` vs
 `notify_all` on `ApplicationBridge::SyncChannel` (pre-existing), and **two in the spike's store path**:
@@ -402,3 +414,24 @@ note that a dedicated servicing thread does not fix the pool starvation either (
 - `*_UINT64` store test cases; whether seqnums should cross as `bigint` for parity.
 - Multi-session engines (one network thread) and the `ThreadedSocket*` follow-up: untouched.
 - The baseline `SyncChannel` condvar TSan report (§6).
+
+## 9. Addendum: the exit-time dump (TSan + gdb, after all 7 spike tests passed)
+
+```
+Thread 1  "node" (JS main)        epoll_pwait / uv_run / SpinEventLoopInternal        <- idle, loop kept alive
+Thread 13 "libuv-worker" (stop worker)   pthread_mutex_lock on SessionState::m_mutex
+  FIX::SessionState::logoutReason  SessionState.h:132
+  FIX::Session::logout             Session.h:65
+  FIX::Initiator::stop             Initiator.cpp:262
+  EngineOpWorker::Execute          engine_workers.h:120        (InitiatorWrap::Stop's op)
+Thread 12 "libuv-worker" (sendToTarget)  cond_wait in JsMessageStoreFactory::Call js_message_store.cpp:228
+  JsMessageStore::set / SessionState::set (holds SessionState::m_mutex) / Session::persist / sendRaw (holds Session::m_mutex)
+Thread 27 "libuv-worker" (initiator network thread)  pthread_mutex_lock on SessionState::m_mutex
+  FIX::SessionState::getCreationTime SessionState.h:188 / Session::checkSessionTime / Session::next(now) Session.cpp:121
+Threads 10, 11 (pool)             uv_cond_wait (idle)
+```
+
+Nothing is waiting on the JS thread, so this is not the §2.1 deadlock; it is a liveness failure: the pending
+`stop()` promise can never settle (no timeout, no deactivation on the graceful path), and the pending workers keep
+the process alive. The spec's `stop()` policy (§8, amendment 1) and the per-call timeout (amendment 2) are what
+close it; `Teardown()` alone does not, because it only runs once the loop is empty.
